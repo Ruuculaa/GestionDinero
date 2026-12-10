@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestión de Dinero</title>
+  <meta name="theme-color" content="#1f7a5a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>💰 Gestión de Dinero</h1>
+    <div class="topbar-right">
+      <span id="modo" class="badge"></span>
+      <button id="btn-logout" class="btn-link" hidden>Salir</button>
+    </div>
+  </header>
+
+  <!-- Login (solo modo Supabase) -->
+  <section id="login" class="card login" hidden>
+    <h2>Iniciar sesión</h2>
+    <form id="form-login">
+      <label>Email <input type="email" name="email" required autocomplete="username"></label>
+      <label>Contraseña <input type="password" name="password" required autocomplete="current-password"></label>
+      <button type="submit" class="btn">Entrar</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </section>
+
+  <main id="app" hidden>
+    <!-- Selector de mes -->
+    <section class="mes">
+      <button id="mes-prev" class="btn-icon" aria-label="Mes anterior">‹</button>
+      <input type="month" id="mes" aria-label="Mes">
+      <button id="mes-next" class="btn-icon" aria-label="Mes siguiente">›</button>
+    </section>
+
+    <!-- Resumen -->
+    <section class="resumen">
+      <div class="card stat"><span>Ingresos</span><strong id="tot-ingresos" class="pos">0</strong></div>
+      <div class="card stat"><span>Gastos</span><strong id="tot-gastos" class="neg">0</strong></div>
+      <div class="card stat"><span>Balance</span><strong id="tot-balance">0</strong></div>
+    </section>
+
+    <div class="grid">
+      <!-- Formulario -->
+      <section class="card">
+        <h2 id="form-titulo">Nuevo movimiento</h2>
+        <form id="form-mov">
+          <div class="tipo-toggle" role="radiogroup">
+            <label><input type="radio" name="tipo" value="gasto" checked><span>Gasto</span></label>
+            <label><input type="radio" name="tipo" value="ingreso"><span>Ingreso</span></label>
+          </div>
+          <label>Importe <input type="number" name="importe" step="0.01" min="0.01" inputmode="decimal" required></label>
+          <label>Categoría <input type="text" name="categoria" list="lista-categorias" required maxlength="40"></label>
+          <datalist id="lista-categorias"></datalist>
+          <label>Fecha <input type="date" name="fecha" required></label>
+          <label>Descripción <input type="text" name="descripcion" maxlength="120" placeholder="Opcional"></label>
+          <div class="acciones">
+            <button type="submit" class="btn" id="btn-guardar">Añadir</button>
+            <button type="button" class="btn btn-sec" id="btn-cancelar" hidden>Cancelar</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Gastos por categoría -->
+      <section class="card">
+        <h2>Gastos por categoría</h2>
+        <div id="categorias"></div>
+      </section>
+    </div>
+
+    <!-- Lista -->
+    <section class="card">
+      <div class="lista-header">
+        <h2>Movimientos</h2>
+        <div class="filtros">
+          <select id="filtro-tipo" aria-label="Filtrar por tipo">
+            <option value="">Todos</option>
+            <option value="gasto">Gastos</option>
+            <option value="ingreso">Ingresos</option>
+          </select>
+          <input type="search" id="filtro-texto" placeholder="Buscar…" aria-label="Buscar">
+        </div>
+      </div>
+      <ul id="lista" class="lista"></ul>
+    </section>
+
+    <!-- Herramientas -->
+    <section class="card herramientas">
+      <h2>Datos</h2>
+      <button id="btn-csv" class="btn btn-sec">Exportar CSV</button>
+      <button id="btn-backup" class="btn btn-sec">Descargar copia (JSON)</button>
+      <label class="btn btn-sec">Importar copia (JSON)<input type="file" id="input-import" accept="application/json" hidden></label>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="config.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
