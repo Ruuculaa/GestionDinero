@@ -96,16 +96,12 @@ input.importe { font-size: 2rem; font-weight: 700; min-height: 68px; text-align:
 </style>
 </head>
 <body>
-<form id="entrar" hidden>
+<section id="entrar" hidden>
   <h1>Mi dinero</h1>
-  <p class="suave">Entra con el usuario que creaste en Firebase.</p>
-  <label for="correo">Correo</label>
-  <input id="correo" type="email" autocomplete="username" required>
-  <label for="clave">Contraseña</label>
-  <input id="clave" type="password" autocomplete="current-password" required>
+  <p class="suave">Entra con tu cuenta de Google.</p>
+  <button id="google" class="boton">Entrar con Google</button>
   <p id="error" class="mal" role="alert"></p>
-  <button class="boton">Entrar</button>
-</form>
+</section>
 
 <div id="app" hidden>
   <header>
