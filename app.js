@@ -39,7 +39,10 @@ const diaInicio = () => Math.min(28, Math.max(1, Number(ajustes.diaInicio) || 1)
 const periodoDe = f => deNumMes(numMes(f.slice(0, 7)) + (diaInicio() > 1 && Number(f.slice(8, 10)) >= diaInicio() ? 1 : 0));
 const inicioPeriodo = m => `${deNumMes(numMes(m) - (diaInicio() > 1 ? 1 : 0))}-${dos(diaInicio())}`;
 const diaCorto = f => new Date(`${f}T12:00`).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
-const rango = m => `Del ${diaCorto(inicioPeriodo(m))} al ${diaCorto(`${m}-${dos(diaInicio() - 1)}`)}`;
+const finPeriodo = m => diaInicio() > 1
+  ? `${m}-${dos(diaInicio() - 1)}`
+  : `${m}-${dos(new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0).getDate())}`;
+const rango = m => `Del ${diaCorto(inicioPeriodo(m))} al ${diaCorto(finPeriodo(m))}`;
 function tocaFijo(f, m) {
   const d = numMes(m) - numMes(periodoDe(f.desde));
   return d >= 0 && d % f.cada === 0 && (!f.hasta || m <= periodoDe(f.hasta));
@@ -81,6 +84,7 @@ function verResumen() {
       <span style="--c:#74b4da">Día a día<b class="num">${euros(c.dia)}</b></span>
     </div>
   </section>
+  ${verAhorro(c)}
   <h2>En qué se va el día a día</h2>
   <div class="carta">${cats.map(([nombre, k]) => {
     const pasado = k.tope && k.total > k.tope;
@@ -90,6 +94,31 @@ function verResumen() {
   }).join('') || '<p class="vacio">Aún no hay gastos este mes. Pulsa + para apuntar el primero.</p>'}</div>
   ${mes >= ajustes.inicio ? `<h2>En tu cuenta</h2>
   <div class="carta"><div class="fila"><span>Saldo a fin de mes<small>Contando todo lo apuntado y los gastos fijos</small></span><b class="num">${euros(saldo(mes))}</b></div></div>` : ''}`;
+}
+
+// Lo que puedes gastar en el día a día para apartar tu ahorro: cobrado − fijos − ahorro
+function verAhorro(c) {
+  const meta = ajustes.ahorro || 0;
+  if (!meta) return `<h2>Ahorro</h2><div class="carta"><button class="fila" data-ir="ajustes"><span>Ponte una meta de ahorro<small>Te diré cuánto puedes gastar cada mes para conseguirla</small></span><b>›</b></button></div>`;
+  const titulo = `<h2>Para ahorrar ${euros(meta)}</h2>`;
+  if (!c.cobrado) return `${titulo}<div class="carta"><p class="vacio">Cuando apuntes lo que cobras este mes, te diré cuánto puedes gastar.</p></div>`;
+  const puedes = c.cobrado - c.fijos - meta;
+  if (puedes <= 0) {
+    const maximo = c.cobrado - c.fijos;
+    return `${titulo}<div class="carta ahorro"><p class="ahorro-dia mal" style="margin:0">Con lo que has cobrado y tus gastos fijos, este mes no llegas. ${maximo > 0 ? `Como mucho podrías ahorrar ${euros(maximo)}, sin gastar nada más.` : 'Los fijos ya se comen todo lo cobrado.'}</p></div>`;
+  }
+  const quedan = puedes - c.dia, pasado = quedan < 0;
+  const actual = periodoDe(hoy()) === mes;
+  const dias = actual ? Math.round((new Date(`${finPeriodo(mes)}T12:00`) - new Date(`${hoy()}T12:00`)) / 864e5) + 1 : 0;
+  const ahorraras = meta + quedan;
+  return `${titulo}<div class="carta ahorro">
+    <div class="ahorro-cabeza"><span>Puedes gastar este mes</span><b class="num">${euros(puedes)}</b></div>
+    <div class="medidor"><i class="${pasado ? 'pasado' : ''}" style="width:${Math.min(100, c.dia / puedes * 100)}%"></i></div>
+    <div class="ahorro-datos"><span>Llevas <b class="num">${euros(c.dia)}</b></span>
+      <span class="${pasado ? 'mal' : ''}">${pasado ? `Te has pasado <b class="num">${euros(-quedan)}</b>` : `Te quedan <b class="num">${euros(quedan)}</b>`}</span></div>
+    ${!pasado && dias > 0 ? `<p class="ahorro-dia">Unos <b class="num">${euros(Math.floor(quedan / dias))}</b> al día ${dias === 1 ? 'hoy, que es el último día' : `durante los ${dias} días que quedan`}.</p>` : ''}
+    ${pasado ? `<p class="ahorro-dia">${ahorraras > 0 ? `Si no gastas más, este mes ahorrarás ${euros(ahorraras)} en vez de ${euros(meta)}.` : 'Si sigues así, este mes no ahorrarás nada.'}</p>` : ''}
+  </div>`;
 }
 
 function verApuntes() {
@@ -123,6 +152,7 @@ function verAjustes() {
     <select id="diaInicio">${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${i + 1 === diaInicio() ? 'selected' : ''}>${i === 0 ? 'Día 1 (mes normal)' : `Día ${i + 1}`}</option>`).join('')}</select>
     <p class="suave">${diaInicio() > 1 ? `Ahora, el mes de ${nombreMes(mes).split(' ')[0]} va ${rango(mes).toLowerCase()}.` : 'Si cobras siempre el mismo día, pon ese día.'}</p>
     <label for="inicio">Primer mes que controlas</label><input id="inicio" type="month" value="${ajustes.inicio}">
+    <label for="ahorro">Quiero ahorrar cada mes</label><input id="ahorro" inputmode="decimal" placeholder="Por ejemplo, 300,00" value="${ajustes.ahorro ? aTexto(ajustes.ahorro) : ''}">
     <label for="saldoInicial">Dinero que tenías al empezar ese mes</label><input id="saldoInicial" inputmode="text" value="${aTexto(ajustes.saldoInicial)}">
   </div>
   <h2>Categorías y tope al mes</h2>
@@ -258,6 +288,7 @@ $('#vista').addEventListener('click', e => {
   if (!b) return;
   if (b.dataset.editar) abrirFicha({ ...apuntes.find(a => a.id === b.dataset.editar) });
   if (b.dataset.nuevo) nueva(b.dataset.nuevo);
+  if (b.dataset.ir) { vista = b.dataset.ir; pintar(); scrollTo(0, 0); }
   if (b.dataset.quitar) {
     const i = Number(b.dataset.quitar);
     if (confirm(`¿Quitar «${ajustes.categorias[i].nombre}»? Los gastos que ya tiene se conservan.`))
@@ -281,10 +312,11 @@ $('#vista').addEventListener('change', e => {
     guardarAjustes({});
     pintar();
   }
-  if (id === 'saldoInicial' || dataset.tope) {
+  if (id === 'saldoInicial' || id === 'ahorro' || dataset.tope) {
     const c = value.trim() ? aCentimos(value) : null;
     if (value.trim() && c === null) { avisar('Escribe un número, por ejemplo 150,00.'); return pintar(); }
     if (id === 'saldoInicial') guardarAjustes({ saldoInicial: c || 0 });
+    else if (id === 'ahorro') guardarAjustes({ ahorro: c > 0 ? c : 0 });
     else guardarAjustes({ categorias: ajustes.categorias.map((k, i) => i === Number(dataset.tope) ? { ...k, tope: c > 0 ? c : null } : k) });
   }
 });
