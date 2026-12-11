@@ -1,6 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { firebaseConfig } from './config.js';
 
 const $ = s => document.querySelector(s);
@@ -156,7 +156,8 @@ function verAjustes() {
     <label for="saldoInicial">Dinero que tenías al empezar ese mes</label><input id="saldoInicial" inputmode="text" value="${aTexto(ajustes.saldoInicial)}">
   </div>
   <h2>Categorías y tope al mes</h2>
-  <div class="carta">${ajustes.categorias.map((c, i) => `<div class="ajuste"><span>${esc(c.nombre)}</span>
+  <p class="suave" style="margin:-4px 4px 10px">Toca un nombre para cambiarlo.</p>
+  <div class="carta">${ajustes.categorias.map((c, i) => `<div class="ajuste"><button data-renombrar="${i}" aria-label="Cambiar el nombre de ${esc(c.nombre)}" style="justify-self:start;text-align:left;min-height:44px;padding:0;font-size:1rem;font-weight:500;color:inherit;overflow-wrap:anywhere">${esc(c.nombre)} <span style="color:var(--suave);font-size:.85rem">✎</span></button>
     <input data-tope="${i}" inputmode="decimal" placeholder="Sin tope" aria-label="Tope de ${esc(c.nombre)}" value="${aTexto(c.tope)}">
     <button data-quitar="${i}" aria-label="Quitar ${esc(c.nombre)}">×</button></div>`).join('')}</div>
   <button class="boton gris" id="otraCategoria">Añadir categoría</button>
@@ -260,6 +261,25 @@ $('#ficha').addEventListener('submit', e => {
   avisar('Guardado');
 });
 
+// ---------- Cambiar el nombre de una categoría ----------
+// También pasa al nombre nuevo los gastos que ya tenías en ella.
+async function renombrarCategoria(i) {
+  const viejo = ajustes.categorias[i].nombre;
+  const nuevo = prompt('Nuevo nombre de la categoría', viejo)?.trim().slice(0, 40);
+  if (!nuevo || nuevo === viejo) return;
+  if (ajustes.categorias.some((c, n) => n !== i && c.nombre.toLowerCase() === nuevo.toLowerCase())) return avisar('Ya hay una categoría con ese nombre.');
+  guardarAjustes({ categorias: ajustes.categorias.map((c, n) => n === i ? { ...c, nombre: nuevo } : c) });
+  const afectados = apuntes.filter(a => a.tipo === 'gasto' && a.categoria === viejo);
+  try {
+    for (let n = 0; n < afectados.length; n += 400) {
+      const lote = writeBatch(bd);
+      for (const { id, ...dato } of afectados.slice(n, n + 400)) lote.set(doc(refApuntes(), id), { ...dato, categoria: nuevo });
+      lote.commit().catch(fallo);
+    }
+    avisar(afectados.length ? `Cambiado. ${afectados.length} ${afectados.length === 1 ? 'gasto pasa' : 'gastos pasan'} a «${nuevo}».` : 'Nombre cambiado.');
+  } catch (e) { fallo(e); }
+}
+
 // ---------- Copia para Excel ----------
 async function exportar() {
   const celda = t => `"${String(t ?? '').replace(/"/g, '""')}"`;
@@ -294,6 +314,7 @@ $('#vista').addEventListener('click', e => {
     if (confirm(`¿Quitar «${ajustes.categorias[i].nombre}»? Los gastos que ya tiene se conservan.`))
       guardarAjustes({ categorias: ajustes.categorias.filter((_, n) => n !== i) });
   }
+  if (b.dataset.renombrar) renombrarCategoria(Number(b.dataset.renombrar));
   if (b.id === 'otraCategoria') {
     const nombre = prompt('Nombre de la categoría')?.trim().slice(0, 40);
     if (!nombre) return;
