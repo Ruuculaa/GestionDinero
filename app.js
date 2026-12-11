@@ -24,6 +24,10 @@ const nombreDia = f => new Date(`${f}T12:00`).toLocaleDateString('es-ES', { week
 
 // ---------- Estado ----------
 const FRECUENCIAS = { 1: 'Cada mes', 2: 'Cada 2 meses', 3: 'Cada 3 meses', 6: 'Cada 6 meses', 12: 'Cada año' };
+const EMOJIS = {
+  'Supermercado': '🛒', 'Gasolina': '⛽', 'Ocio': '🎉', 'Bares y restaurantes': '🍻', 'Ropa': '👕', 'Salud': '💊',
+  'Casa': '🏠', 'Coche': '🚗', 'Viajes': '✈️', 'Regalos': '🎁', 'Impuestos (IVA, IRPF)': '🧾', 'Otros': '📦'
+};
 const ajustesIniciales = () => ({
   saldoInicial: 0,
   inicio: hoy().slice(0, 7),
@@ -31,7 +35,14 @@ const ajustesIniciales = () => ({
     .map(nombre => ({ nombre, tope: null }))
 });
 let mes = hoy().slice(0, 7), vista = 'resumen', apuntes = [], ajustes = ajustesIniciales(), cargado = false, hayAjustes = false;
-let auth, bd, usuario, parar = [];
+let auth, bd, usuario, parar = [], busqueda = '', plantillas = [];
+const emojiDe = nombre => ajustes.categorias.find(c => c.nombre === nombre)?.emoji || EMOJIS[nombre] || '🏷️';
+function primerEmoji(t) {
+  t = t.trim();
+  try { return [...new Intl.Segmenter('es', { granularity: 'grapheme' }).segment(t)][0]?.segment; }
+  catch { return [...t][0]; }
+}
+const normal = t => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 // ---------- Cálculos ----------
 // Tu mes empieza el día que elijas (por ejemplo, el 25). El mes de diciembre va del 25 de noviembre al 24 de diciembre.
@@ -47,6 +58,20 @@ function tocaFijo(f, m) {
   const d = numMes(m) - numMes(periodoDe(f.desde));
   return d >= 0 && d % f.cada === 0 && (!f.hasta || m <= periodoDe(f.hasta));
 }
+// Siguiente fecha en que toca pagar un gasto fijo (o null si ya terminó)
+function proximoPago(f) {
+  const dia = Number(f.desde.slice(8, 10)), h = hoy();
+  const fecha = n => {
+    const m = deNumMes(n), ultimo = new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0).getDate();
+    return `${m}-${dos(Math.min(dia, ultimo))}`;
+  };
+  let n = numMes(f.desde);
+  while (fecha(n) < h) n += f.cada;
+  const r = fecha(n);
+  return f.hasta && r > f.hasta ? null : r;
+}
+const diasHasta = f => Math.round((new Date(`${f}T12:00`) - new Date(`${hoy()}T12:00`)) / 864e5);
+const cuando = d => d === 0 ? 'Hoy' : d === 1 ? 'Mañana' : `En ${d} días`;
 function cuentas(m) {
   const suma = l => l.reduce((t, a) => t + a.importe, 0);
   const delMes = apuntes.filter(a => a.tipo !== 'fijo' && periodoDe(a.fecha) === m);
@@ -85,10 +110,11 @@ function verResumen() {
     </div>
   </section>
   ${verAhorro(c)}
+  ${verProximos()}
   <h2>En qué se va el día a día</h2>
   <div class="carta">${cats.map(([nombre, k]) => {
     const pasado = k.tope && k.total > k.tope;
-    return `<div class="fila cat"><div><span>${esc(nombre)}</span><b class="num">${euros(k.total)}</b></div>
+    return `<div class="fila cat"><div><span>${esc(emojiDe(nombre))} ${esc(nombre)}</span><b class="num">${euros(k.total)}</b></div>
       <div class="medidor"><i class="${pasado ? 'pasado' : ''}" style="width:${Math.min(100, k.total / (k.tope || mayor) * 100)}%"></i></div>
       ${k.tope ? `<small class="${pasado ? 'mal' : ''}">${pasado ? `Te has pasado ${euros(k.total - k.tope)}` : `Quedan ${euros(k.tope - k.total)} de ${euros(k.tope)}`}</small>` : ''}</div>`;
   }).join('') || '<p class="vacio">Aún no hay gastos este mes. Pulsa + para apuntar el primero.</p>'}</div>
@@ -121,22 +147,55 @@ function verAhorro(c) {
   </div>`;
 }
 
-function verApuntes() {
-  const lista = cuentas(mes).delMes.sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
-  if (!lista.length) return '<h2>Apuntes</h2><div class="carta"><p class="vacio">No hay nada apuntado este mes.</p></div>';
+// Recordatorio: pagos fijos que llegan pronto (los no mensuales, 45 días antes; los mensuales, 3 días antes)
+function verProximos() {
+  if (periodoDe(hoy()) !== mes) return '';
+  const lista = apuntes.filter(a => a.tipo === 'fijo')
+    .map(f => ({ f, fecha: proximoPago(f) }))
+    .filter(p => p.fecha)
+    .map(p => ({ ...p, dias: diasHasta(p.fecha) }))
+    .filter(p => p.dias <= (p.f.cada > 1 ? 45 : 3))
+    .sort((a, b) => a.dias - b.dias);
+  if (!lista.length) return '';
+  return `<h2>Próximos pagos</h2><div class="carta">${lista.map(({ f, fecha, dias }) =>
+    `<button class="fila" data-editar="${f.id}"><span class="con-icono"><i class="burbuja">🔔</i><span>${esc(f.concepto)}<small>${nombreDia(fecha)} · ${FRECUENCIAS[f.cada].toLowerCase()}</small></span></span>
+    <span class="derecha"><b class="num">${euros(f.importe)}</b><small class="${dias <= 7 ? 'mal' : 'pronto'}">${cuando(dias)}</small></span></button>`).join('')}</div>`;
+}
+
+const ordenar = l => l.sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
+function listaPorDia(lista, conAnio) {
   let html = '', dia = '';
   for (const a of lista) {
-    if (a.fecha !== dia) { html += `${dia ? '</div>' : ''}<h2>${nombreDia(a.fecha)}</h2><div class="carta">`; dia = a.fecha; }
+    if (a.fecha !== dia) {
+      const titulo = new Date(`${a.fecha}T12:00`).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short', ...(conAnio ? { year: 'numeric' } : {}) });
+      html += `${dia ? '</div>' : ''}<h2>${titulo}</h2><div class="carta">`; dia = a.fecha;
+    }
     const ing = a.tipo === 'ingreso', cat = ing ? 'Cobro' : a.categoria;
-    html += `<button class="fila" data-editar="${a.id}"><span>${esc(a.concepto || cat)}<small>${esc(cat)}</small></span><b class="num ${ing ? 'entra' : ''}">${ing ? '+' : '−'}${euros(a.importe)}</b></button>`;
+    html += `<button class="fila" data-editar="${a.id}"><span class="con-icono"><i class="burbuja">${ing ? '💶' : esc(emojiDe(cat))}</i><span>${esc(a.concepto || cat)}<small>${esc(cat)}</small></span></span><b class="num ${ing ? 'entra' : ''}">${ing ? '+' : '−'}${euros(a.importe)}</b></button>`;
   }
   return html + '</div>';
+}
+function resultados() {
+  const q = normal(busqueda.trim());
+  if (q) {
+    const l = ordenar(apuntes.filter(a => a.tipo !== 'fijo'
+      && [a.concepto, a.tipo === 'ingreso' ? 'cobro' : a.categoria, aTexto(a.importe)].some(t => normal(t).includes(q))));
+    if (!l.length) return '<div class="carta"><p class="vacio">No hay nada que coincida.</p></div>';
+    const gastado = l.filter(a => a.tipo === 'gasto').reduce((t, a) => t + a.importe, 0);
+    return `<p class="contador">${l.length} ${l.length === 1 ? 'resultado' : 'resultados'}${gastado ? ` · ${euros(gastado)} gastados` : ''}</p>${listaPorDia(l.slice(0, 150), true)}`;
+  }
+  const lista = ordenar(cuentas(mes).delMes);
+  return lista.length ? listaPorDia(lista) : '<div class="carta"><p class="vacio">No hay nada apuntado este mes.</p></div>';
+}
+function verApuntes() {
+  return `<div class="buscador"><input id="buscar" type="search" enterkeyhint="search" placeholder="Buscar en todos tus apuntes" autocomplete="off" aria-label="Buscar" value="${esc(busqueda)}"></div>
+  <div id="resultados">${resultados()}</div>`;
 }
 
 function verFijos() {
   const fijos = apuntes.filter(a => a.tipo === 'fijo').sort((a, b) => a.concepto.localeCompare(b.concepto, 'es'));
   const bloque = (titulo, l) => l.length ? `<h2>${titulo}</h2><div class="carta">${l.map(f =>
-    `<button class="fila" data-editar="${f.id}"><span>${esc(f.concepto)}<small>${FRECUENCIAS[f.cada]}${f.hasta ? `, hasta ${nombreMes(f.hasta.slice(0, 7))}` : ''}</small></span><b class="num">${euros(f.importe)}</b></button>`).join('')}</div>` : '';
+    `<button class="fila" data-editar="${f.id}"><span class="con-icono"><i class="burbuja">🔁</i><span>${esc(f.concepto)}<small>${FRECUENCIAS[f.cada]}${proximoPago(f) ? ` · próximo: ${diaCorto(proximoPago(f))}` : ' · terminado'}</small></span></span><b class="num">${euros(f.importe)}</b></button>`).join('')}</div>` : '';
   return (bloque(`Este mes: ${euros(cuentas(mes).fijos)}`, fijos.filter(f => tocaFijo(f, mes)))
     + bloque('Este mes no tocan', fijos.filter(f => !tocaFijo(f, mes)))
     || '<h2>Gastos fijos</h2><div class="carta"><p class="vacio">Añade aquí el alquiler, la luz, la cuota de autónomos… Los apuntas una vez y cuentan solos cada mes.</p></div>')
@@ -156,8 +215,10 @@ function verAjustes() {
     <label for="saldoInicial">Dinero que tenías al empezar ese mes</label><input id="saldoInicial" inputmode="text" value="${aTexto(ajustes.saldoInicial)}">
   </div>
   <h2>Categorías y tope al mes</h2>
-  <p class="suave" style="margin:-4px 4px 10px">Toca un nombre para cambiarlo.</p>
-  <div class="carta">${ajustes.categorias.map((c, i) => `<div class="ajuste"><button data-renombrar="${i}" aria-label="Cambiar el nombre de ${esc(c.nombre)}" style="justify-self:start;text-align:left;min-height:44px;padding:0;font-size:1rem;font-weight:500;color:inherit;overflow-wrap:anywhere">${esc(c.nombre)} <span style="color:var(--suave);font-size:.85rem">✎</span></button>
+  <p class="contador" style="margin-top:-4px">Toca el emoji o el nombre para cambiarlos.</p>
+  <div class="carta">${ajustes.categorias.map((c, i) => `<div class="ajuste"><span class="nombre">
+    <button class="icono" data-emoji="${i}" aria-label="Cambiar el emoji de ${esc(c.nombre)}">${esc(emojiDe(c.nombre))}</button>
+    <button class="renombrar" data-renombrar="${i}" aria-label="Cambiar el nombre de ${esc(c.nombre)}">${esc(c.nombre)} <span class="lapiz">✎</span></button></span>
     <input data-tope="${i}" inputmode="decimal" placeholder="Sin tope" aria-label="Tope de ${esc(c.nombre)}" value="${aTexto(c.tope)}">
     <button data-quitar="${i}" aria-label="Quitar ${esc(c.nombre)}">×</button></div>`).join('')}</div>
   <button class="boton gris" id="otraCategoria">Añadir categoría</button>
@@ -172,9 +233,11 @@ function pintar() {
   const titulo = nombreMes(mes);
   $('#nombreMes').innerHTML = `<span style="display:block;text-align:center">${titulo[0].toUpperCase() + titulo.slice(1)}</span>`
     + (diaInicio() > 1 ? `<small style="display:block;text-align:center;font-weight:400;font-size:.8125rem;opacity:.75">${rango(mes)}</small>` : '');
+  const buscando = document.activeElement?.id === 'buscar';
   $('#vista').innerHTML = cargado
     ? { resumen: verResumen, apuntes: verApuntes, fijos: verFijos, ajustes: verAjustes }[vista]()
     : '<p class="vacio">Cargando…</p>';
+  if (buscando && $('#buscar')) { const b = $('#buscar'); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }
   document.querySelectorAll('nav [data-vista]').forEach(b =>
     b.dataset.vista === vista ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
 }
@@ -200,11 +263,18 @@ function abrirFicha(a) {
   const cats = ajustes.categorias.map(c => c.nombre);
   if (a.categoria && !cats.includes(a.categoria)) cats.push(a.categoria);
   const fijo = a.tipo === 'fijo';
+  const vistos = new Set();
+  plantillas = a.id || a.tipo !== 'gasto' ? [] : [...apuntes].filter(g => g.tipo === 'gasto')
+    .sort((x, y) => (y.creado || 0) - (x.creado || 0))
+    .filter(g => { const k = `${g.categoria}|${g.concepto}|${g.importe}`; return !vistos.has(k) && vistos.add(k); })
+    .slice(0, 6);
   $('#ficha').innerHTML = `
     ${a.id ? '' : `<div class="opciones tipo">${op('tipo', 'gasto', 'Gasto', a.tipo === 'gasto')}${op('tipo', 'ingreso', 'Cobro', a.tipo === 'ingreso')}${op('tipo', 'fijo', 'Fijo', fijo)}</div>`}
+    ${plantillas.length ? `<p class="etiqueta">Repetir uno reciente</p><div class="recientes">${plantillas.map((g, i) =>
+      `<button type="button" data-plantilla="${i}">${esc(emojiDe(g.categoria))} ${esc(g.concepto || g.categoria)} · ${euros(g.importe)}</button>`).join('')}</div>` : ''}
     <label for="fImporte">Importe en euros</label>
     <input id="fImporte" class="importe" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(a.texto ?? aTexto(a.importe))}">
-    ${a.tipo === 'gasto' ? `<p class="etiqueta">Categoría</p><div class="opciones">${cats.map(c => op('categoria', c, c, c === a.categoria)).join('')}</div>` : ''}
+    ${a.tipo === 'gasto' ? `<p class="etiqueta">Categoría</p><div class="opciones">${cats.map(c => op('categoria', c, `${emojiDe(c)} ${c}`, c === a.categoria)).join('')}</div>` : ''}
     <label for="fConcepto">${fijo ? 'Concepto' : 'Concepto (opcional)'}</label>
     <input id="fConcepto" autocomplete="off" maxlength="80" value="${esc(a.concepto)}">
     ${fijo ? `<label for="fCada">Se paga</label><select id="fCada">${Object.entries(FRECUENCIAS).map(([n, t]) => `<option value="${n}" ${Number(n) === a.cada ? 'selected' : ''}>${t}</option>`).join('')}</select>
@@ -214,6 +284,7 @@ function abrirFicha(a) {
     : `<label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${a.fecha}">`}
     <p id="fError" class="mal" role="alert"></p>
     <button class="boton">Guardar</button>
+    ${a.id && !fijo ? '<button type="button" class="boton gris" id="repetir" style="margin-top:8px">Repetir con fecha de hoy</button>' : ''}
     <button type="button" class="boton gris" id="cancelar" style="margin-top:8px">Cancelar</button>
     ${a.id ? '<button type="button" class="boton rojo" id="borrar">Borrar</button>' : ''}`;
   if (!$('#hoja').open) $('#hoja').showModal();
@@ -228,6 +299,24 @@ $('#ficha').addEventListener('change', e => {
   if (e.target.name === 'tipo') abrirFicha({ ...ficha, tipo: e.target.value, texto: $('#fImporte').value, concepto: $('#fConcepto').value });
 });
 $('#ficha').addEventListener('click', e => {
+  const pl = e.target.closest('[data-plantilla]');
+  if (pl) {
+    const g = plantillas[Number(pl.dataset.plantilla)];
+    $('#fImporte').value = aTexto(g.importe);
+    $('#fConcepto').value = g.concepto || '';
+    const radio = [...document.querySelectorAll('#ficha [name=categoria]')].find(x => x.value === g.categoria);
+    if (radio) radio.checked = true;
+    return;
+  }
+  if (e.target.id === 'repetir') {
+    const copia = { tipo: ficha.tipo, importe: ficha.importe, concepto: ficha.concepto || '', fecha: hoy(), creado: Date.now() };
+    if (ficha.categoria) copia.categoria = ficha.categoria;
+    setDoc(doc(refApuntes()), copia).catch(fallo);
+    $('#hoja').close();
+    mes = periodoDe(hoy());
+    pintar();
+    return avisar('Repetido con fecha de hoy');
+  }
   if (e.target.id === 'cancelar') $('#hoja').close();
   if (e.target.id === 'borrar' && confirm('¿Borrar este apunte? No se puede deshacer.')) {
     deleteDoc(doc(refApuntes(), ficha.id)).catch(fallo);
@@ -268,7 +357,7 @@ async function renombrarCategoria(i) {
   const nuevo = prompt('Nuevo nombre de la categoría', viejo)?.trim().slice(0, 40);
   if (!nuevo || nuevo === viejo) return;
   if (ajustes.categorias.some((c, n) => n !== i && c.nombre.toLowerCase() === nuevo.toLowerCase())) return avisar('Ya hay una categoría con ese nombre.');
-  guardarAjustes({ categorias: ajustes.categorias.map((c, n) => n === i ? { ...c, nombre: nuevo } : c) });
+  guardarAjustes({ categorias: ajustes.categorias.map((c, n) => n === i ? { ...c, nombre: nuevo, emoji: c.emoji || EMOJIS[viejo] || '🏷️' } : c) });
   const afectados = apuntes.filter(a => a.tipo === 'gasto' && a.categoria === viejo);
   try {
     for (let n = 0; n < afectados.length; n += 400) {
@@ -315,6 +404,12 @@ $('#vista').addEventListener('click', e => {
       guardarAjustes({ categorias: ajustes.categorias.filter((_, n) => n !== i) });
   }
   if (b.dataset.renombrar) renombrarCategoria(Number(b.dataset.renombrar));
+  if (b.dataset.emoji) {
+    const i = Number(b.dataset.emoji), c = ajustes.categorias[i];
+    const texto = prompt(`Emoji para «${c.nombre}» (usa el teclado de emojis)`, emojiDe(c.nombre));
+    const emoji = texto && primerEmoji(texto);
+    if (emoji) guardarAjustes({ categorias: ajustes.categorias.map((k, n) => n === i ? { ...k, emoji } : k) });
+  }
   if (b.id === 'otraCategoria') {
     const nombre = prompt('Nombre de la categoría')?.trim().slice(0, 40);
     if (!nombre) return;
@@ -323,6 +418,9 @@ $('#vista').addEventListener('click', e => {
   }
   if (b.id === 'exportar') exportar();
   if (b.id === 'salir') signOut(auth);
+});
+$('#vista').addEventListener('input', e => {
+  if (e.target.id === 'buscar') { busqueda = e.target.value; $('#resultados').innerHTML = resultados(); }
 });
 $('#vista').addEventListener('change', e => {
   const { id, value, dataset } = e.target;
