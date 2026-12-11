@@ -1,5 +1,5 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { firebaseConfig } from './config.js';
 
@@ -272,22 +272,25 @@ $('#vista').addEventListener('change', e => {
   }
 });
 
-// ---------- Entrar ----------
-$('#entrar').addEventListener('submit', async e => {
-  e.preventDefault();
+// ---------- Entrar con Google ----------
+function errorEntrar(err) {
+  $('#error').textContent = {
+    'auth/unauthorized-domain': 'Añade esta dirección en Firebase > Authentication > Configuración > Dominios autorizados.',
+    'auth/operation-not-allowed': 'Activa Google en Firebase > Authentication > Método de inicio de sesión.',
+    'auth/network-request-failed': 'No hay conexión a internet.',
+    'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.'
+  }[err.code] || `No se ha podido entrar (${err.code || err.message}).`;
+}
+$('#google').addEventListener('click', async () => {
   $('#error').textContent = '';
+  const proveedor = new GoogleAuthProvider();
+  proveedor.setCustomParameters({ prompt: 'select_account' });
   try {
-    await signInWithEmailAndPassword(auth, $('#correo').value.trim(), $('#clave').value);
-    $('#clave').value = '';
+    await signInWithPopup(auth, proveedor);
   } catch (err) {
-    $('#error').textContent = {
-      'auth/invalid-credential': 'El correo o la contraseña no son correctos.',
-      'auth/wrong-password': 'El correo o la contraseña no son correctos.',
-      'auth/user-not-found': 'El correo o la contraseña no son correctos.',
-      'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
-      'auth/network-request-failed': 'No hay conexión a internet.',
-      'auth/operation-not-allowed': 'Activa «Correo electrónico/contraseña» en Firebase > Authentication.'
-    }[err.code] || `No se ha podido entrar (${err.code || err.message}).`;
+    if (['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(err.code)) return;
+    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment'].includes(err.code)) return signInWithRedirect(auth, proveedor).catch(errorEntrar);
+    errorEntrar(err);
   }
 });
 
@@ -316,5 +319,6 @@ if (firebaseConfig.apiKey === 'PEGA_AQUI') {
   auth = getAuth(app);
   bd = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
   onAuthStateChanged(auth, alCambiarUsuario);
+  getRedirectResult(auth).catch(errorEntrar);
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
