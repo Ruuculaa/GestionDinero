@@ -1,0 +1,320 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import { firebaseConfig } from './config.js';
+
+const $ = s => document.querySelector(s);
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+// ---------- Dinero (se guarda en céntimos) y fechas ----------
+const euros = c => (c / 100).toLocaleString('es-ES', { style: 'currency', currency: 'EUR', useGrouping: 'always' });
+const aTexto = c => c == null ? '' : (c / 100).toFixed(2).replace('.', ',');
+function aCentimos(texto) {
+  let t = texto.replace(/[\s€]/g, '');
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+  return /^-?(\d+\.?\d*|\.\d+)$/.test(t) ? Math.round(Number(t) * 100) : null;
+}
+const dos = n => String(n).padStart(2, '0');
+const hoy = () => { const d = new Date(); return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}`; };
+const numMes = m => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+const deNumMes = n => `${Math.floor(n / 12)}-${dos(n % 12 + 1)}`;
+const nombreMes = m => new Date(`${m}-15T12:00`).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+const nombreDia = f => new Date(`${f}T12:00`).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' });
+
+// ---------- Estado ----------
+const FRECUENCIAS = { 1: 'Cada mes', 2: 'Cada 2 meses', 3: 'Cada 3 meses', 6: 'Cada 6 meses', 12: 'Cada año' };
+const ajustesIniciales = () => ({
+  saldoInicial: 0,
+  inicio: hoy().slice(0, 7),
+  categorias: ['Supermercado', 'Gasolina', 'Ocio', 'Bares y restaurantes', 'Ropa', 'Salud', 'Casa', 'Coche', 'Viajes', 'Regalos', 'Impuestos (IVA, IRPF)', 'Otros']
+    .map(nombre => ({ nombre, tope: null }))
+});
+let mes = hoy().slice(0, 7), vista = 'resumen', apuntes = [], ajustes = ajustesIniciales(), cargado = false, hayAjustes = false;
+let auth, bd, usuario, parar = [];
+
+// ---------- Cálculos ----------
+function tocaFijo(f, m) {
+  const d = numMes(m) - numMes(f.desde);
+  return d >= 0 && d % f.cada === 0 && (!f.hasta || m <= f.hasta.slice(0, 7));
+}
+function cuentas(m) {
+  const suma = l => l.reduce((t, a) => t + a.importe, 0);
+  const delMes = apuntes.filter(a => a.tipo !== 'fijo' && a.fecha.startsWith(m));
+  const gastos = delMes.filter(a => a.tipo === 'gasto');
+  const cobrado = suma(delMes.filter(a => a.tipo === 'ingreso'));
+  const fijos = suma(apuntes.filter(a => a.tipo === 'fijo' && tocaFijo(a, m)));
+  const dia = suma(gastos);
+  return { delMes, gastos, cobrado, fijos, dia, queda: cobrado - fijos - dia };
+}
+function saldo(m) {
+  let total = ajustes.saldoInicial;
+  for (let n = numMes(ajustes.inicio); n <= numMes(m); n++) total += cuentas(deNumMes(n)).queda;
+  return total;
+}
+
+// ---------- Pantallas ----------
+function verResumen() {
+  const c = cuentas(mes), base = Math.max(c.cobrado, c.fijos + c.dia);
+  const ancho = n => base ? n / base * 100 : 0;
+  const porCat = new Map(ajustes.categorias.map(k => [k.nombre, { tope: k.tope, total: 0 }]));
+  for (const g of c.gastos) {
+    if (!porCat.has(g.categoria)) porCat.set(g.categoria, { tope: null, total: 0 });
+    porCat.get(g.categoria).total += g.importe;
+  }
+  const cats = [...porCat].filter(([, k]) => k.total || k.tope).sort((a, b) => b[1].total - a[1].total);
+  const mayor = Math.max(1, ...cats.map(([, k]) => k.total));
+  return `
+  <section class="queda">
+    <p>${c.queda >= 0 ? 'Te queda este mes' : c.cobrado ? 'Has gastado de más' : 'Aún no has cobrado este mes'}</p>
+    <p class="grande num">${euros(c.queda)}</p>
+    <div class="barra ${base ? '' : 'vacia'}"><i style="width:${ancho(c.fijos)}%"></i><i style="width:${ancho(c.dia)}%"></i></div>
+    <div class="leyenda">
+      <span style="--c:#5cc2a5">Cobrado<b class="num">${euros(c.cobrado)}</b></span>
+      <span style="--c:#f0a35e">Fijos<b class="num">${euros(c.fijos)}</b></span>
+      <span style="--c:#74b4da">Día a día<b class="num">${euros(c.dia)}</b></span>
+    </div>
+  </section>
+  <h2>En qué se va el día a día</h2>
+  <div class="carta">${cats.map(([nombre, k]) => {
+    const pasado = k.tope && k.total > k.tope;
+    return `<div class="fila cat"><div><span>${esc(nombre)}</span><b class="num">${euros(k.total)}</b></div>
+      <div class="medidor"><i class="${pasado ? 'pasado' : ''}" style="width:${Math.min(100, k.total / (k.tope || mayor) * 100)}%"></i></div>
+      ${k.tope ? `<small class="${pasado ? 'mal' : ''}">${pasado ? `Te has pasado ${euros(k.total - k.tope)}` : `Quedan ${euros(k.tope - k.total)} de ${euros(k.tope)}`}</small>` : ''}</div>`;
+  }).join('') || '<p class="vacio">Aún no hay gastos este mes. Pulsa + para apuntar el primero.</p>'}</div>
+  ${mes >= ajustes.inicio ? `<h2>En tu cuenta</h2>
+  <div class="carta"><div class="fila"><span>Saldo a fin de mes<small>Contando todo lo apuntado y los gastos fijos</small></span><b class="num">${euros(saldo(mes))}</b></div></div>` : ''}`;
+}
+
+function verApuntes() {
+  const lista = cuentas(mes).delMes.sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
+  if (!lista.length) return '<h2>Apuntes</h2><div class="carta"><p class="vacio">No hay nada apuntado este mes.</p></div>';
+  let html = '', dia = '';
+  for (const a of lista) {
+    if (a.fecha !== dia) { html += `${dia ? '</div>' : ''}<h2>${nombreDia(a.fecha)}</h2><div class="carta">`; dia = a.fecha; }
+    const ing = a.tipo === 'ingreso', cat = ing ? 'Cobro' : a.categoria;
+    html += `<button class="fila" data-editar="${a.id}"><span>${esc(a.concepto || cat)}<small>${esc(cat)}</small></span><b class="num ${ing ? 'entra' : ''}">${ing ? '+' : '−'}${euros(a.importe)}</b></button>`;
+  }
+  return html + '</div>';
+}
+
+function verFijos() {
+  const fijos = apuntes.filter(a => a.tipo === 'fijo').sort((a, b) => a.concepto.localeCompare(b.concepto, 'es'));
+  const bloque = (titulo, l) => l.length ? `<h2>${titulo}</h2><div class="carta">${l.map(f =>
+    `<button class="fila" data-editar="${f.id}"><span>${esc(f.concepto)}<small>${FRECUENCIAS[f.cada]}${f.hasta ? `, hasta ${nombreMes(f.hasta.slice(0, 7))}` : ''}</small></span><b class="num">${euros(f.importe)}</b></button>`).join('')}</div>` : '';
+  return (bloque(`Este mes: ${euros(cuentas(mes).fijos)}`, fijos.filter(f => tocaFijo(f, mes)))
+    + bloque('Este mes no tocan', fijos.filter(f => !tocaFijo(f, mes)))
+    || '<h2>Gastos fijos</h2><div class="carta"><p class="vacio">Añade aquí el alquiler, la luz, la cuota de autónomos… Los apuntas una vez y cuentan solos cada mes.</p></div>')
+    + '<button class="boton gris" data-nuevo="fijo">Añadir gasto fijo</button>';
+}
+
+function verAjustes() {
+  if (!hayAjustes) return '<p class="vacio">Cargando… La primera vez hace falta conexión.</p>';
+  return `
+  <h2>Punto de partida</h2>
+  <div class="carta relleno">
+    <label for="inicio">Primer mes que controlas</label><input id="inicio" type="month" value="${ajustes.inicio}">
+    <label for="saldoInicial">Dinero que tenías al empezar ese mes</label><input id="saldoInicial" inputmode="text" value="${aTexto(ajustes.saldoInicial)}">
+  </div>
+  <h2>Categorías y tope al mes</h2>
+  <div class="carta">${ajustes.categorias.map((c, i) => `<div class="ajuste"><span>${esc(c.nombre)}</span>
+    <input data-tope="${i}" inputmode="decimal" placeholder="Sin tope" aria-label="Tope de ${esc(c.nombre)}" value="${aTexto(c.tope)}">
+    <button data-quitar="${i}" aria-label="Quitar ${esc(c.nombre)}">×</button></div>`).join('')}</div>
+  <button class="boton gris" id="otraCategoria">Añadir categoría</button>
+  <h2>Copia de seguridad</h2>
+  <button class="boton gris" id="exportar" style="margin-top:0">Descargar apuntes para Excel</button>
+  <button class="boton rojo" id="salir">Cerrar sesión</button>
+  <p class="suave">${esc(usuario?.email)}</p>`;
+}
+
+function pintar() {
+  if (!usuario) return;
+  $('#nombreMes').textContent = nombreMes(mes);
+  $('#vista').innerHTML = cargado
+    ? { resumen: verResumen, apuntes: verApuntes, fijos: verFijos, ajustes: verAjustes }[vista]()
+    : '<p class="vacio">Cargando…</p>';
+  document.querySelectorAll('nav [data-vista]').forEach(b =>
+    b.dataset.vista === vista ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+}
+
+let reloj;
+function avisar(texto) {
+  $('#aviso').textContent = texto; $('#aviso').hidden = false;
+  clearTimeout(reloj); reloj = setTimeout(() => $('#aviso').hidden = true, 4000);
+}
+
+// ---------- Guardar ----------
+// Sin cobertura, Firebase guarda el cambio en el móvil y lo sube después: por eso no se espera.
+const fallo = e => { console.error(e); avisar(e.code === 'permission-denied' ? 'Firebase no da permiso: revisa las reglas de Firestore.' : `No se ha podido guardar (${e.code || e.message}).`); };
+const refAjustes = () => doc(bd, 'usuarios', usuario.uid);
+const refApuntes = () => collection(bd, 'usuarios', usuario.uid, 'apuntes');
+const guardarAjustes = cambios => setDoc(refAjustes(), { ...ajustes, ...cambios }).catch(fallo);
+
+// ---------- Ficha para añadir o editar ----------
+let ficha = null;
+function abrirFicha(a) {
+  ficha = a;
+  const op = (nombre, valor, texto, marcado) => `<label><input type="radio" name="${nombre}" value="${esc(valor)}" ${marcado ? 'checked' : ''}><span>${esc(texto)}</span></label>`;
+  const cats = ajustes.categorias.map(c => c.nombre);
+  if (a.categoria && !cats.includes(a.categoria)) cats.push(a.categoria);
+  const fijo = a.tipo === 'fijo';
+  $('#ficha').innerHTML = `
+    ${a.id ? '' : `<div class="opciones tipo">${op('tipo', 'gasto', 'Gasto', a.tipo === 'gasto')}${op('tipo', 'ingreso', 'Cobro', a.tipo === 'ingreso')}${op('tipo', 'fijo', 'Fijo', fijo)}</div>`}
+    <label for="fImporte">Importe en euros</label>
+    <input id="fImporte" class="importe" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(a.texto ?? aTexto(a.importe))}">
+    ${a.tipo === 'gasto' ? `<p class="etiqueta">Categoría</p><div class="opciones">${cats.map(c => op('categoria', c, c, c === a.categoria)).join('')}</div>` : ''}
+    <label for="fConcepto">${fijo ? 'Concepto' : 'Concepto (opcional)'}</label>
+    <input id="fConcepto" autocomplete="off" maxlength="80" value="${esc(a.concepto)}">
+    ${fijo ? `<label for="fCada">Se paga</label><select id="fCada">${Object.entries(FRECUENCIAS).map(([n, t]) => `<option value="${n}" ${Number(n) === a.cada ? 'selected' : ''}>${t}</option>`).join('')}</select>
+    <div class="dos"><div><label for="fDesde">Primer pago</label><input id="fDesde" type="date" value="${a.desde}"></div>
+    <div><label for="fHasta">Último (opcional)</label><input id="fHasta" type="date" value="${a.hasta || ''}"></div></div>
+    ${a.id ? '<p class="suave">Si ha cambiado el precio, pon aquí el último pago antiguo y añade otro fijo con el precio nuevo. Así no cambian los meses pasados.</p>' : ''}`
+    : `<label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${a.fecha}">`}
+    <p id="fError" class="mal" role="alert"></p>
+    <button class="boton">Guardar</button>
+    <button type="button" class="boton gris" id="cancelar" style="margin-top:8px">Cancelar</button>
+    ${a.id ? '<button type="button" class="boton rojo" id="borrar">Borrar</button>' : ''}`;
+  if (!$('#hoja').open) $('#hoja').showModal();
+  if (!a.id) $('#fImporte').focus();
+}
+function nueva(tipo) {
+  const f = mes === hoy().slice(0, 7) ? hoy() : `${mes}-01`;
+  abrirFicha({ tipo, concepto: '', fecha: f, desde: f, cada: 1 });
+}
+
+$('#ficha').addEventListener('change', e => {
+  if (e.target.name === 'tipo') abrirFicha({ ...ficha, tipo: e.target.value, texto: $('#fImporte').value, concepto: $('#fConcepto').value });
+});
+$('#ficha').addEventListener('click', e => {
+  if (e.target.id === 'cancelar') $('#hoja').close();
+  if (e.target.id === 'borrar' && confirm('¿Borrar este apunte? No se puede deshacer.')) {
+    deleteDoc(doc(refApuntes(), ficha.id)).catch(fallo);
+    $('#hoja').close();
+  }
+});
+$('#ficha').addEventListener('submit', e => {
+  e.preventDefault();
+  const error = t => { $('#fError').textContent = t; };
+  const importe = aCentimos($('#fImporte').value), concepto = $('#fConcepto').value.trim();
+  if (!importe || importe < 0) return error('Escribe un importe mayor que cero, por ejemplo 12,50.');
+  const dato = { tipo: ficha.tipo, importe, concepto, creado: ficha.creado || Date.now() };
+  if (ficha.tipo === 'fijo') {
+    const desde = $('#fDesde').value, hasta = $('#fHasta').value || null;
+    if (!concepto) return error('Escribe un concepto, por ejemplo Alquiler.');
+    if (!desde) return error('Elige la fecha del primer pago.');
+    if (hasta && hasta < desde) return error('El último pago no puede ser anterior al primero.');
+    Object.assign(dato, { cada: Number($('#fCada').value), desde, hasta });
+  } else {
+    dato.fecha = $('#fFecha').value;
+    if (!dato.fecha) return error('Elige una fecha.');
+    if (ficha.tipo === 'gasto') {
+      dato.categoria = $('#ficha [name=categoria]:checked')?.value;
+      if (!dato.categoria) return error('Elige una categoría.');
+    }
+  }
+  setDoc(ficha.id ? doc(refApuntes(), ficha.id) : doc(refApuntes()), dato).catch(fallo);
+  if (dato.fecha) mes = dato.fecha.slice(0, 7);
+  $('#hoja').close();
+  pintar();
+  avisar('Guardado');
+});
+
+// ---------- Copia para Excel ----------
+async function exportar() {
+  const celda = t => `"${String(t ?? '').replace(/"/g, '""')}"`;
+  const filas = [...apuntes].sort((a, b) => (a.fecha || a.desde).localeCompare(b.fecha || b.desde))
+    .map(a => [a.tipo, a.fecha || a.desde, a.concepto, a.categoria, aTexto(a.importe), FRECUENCIAS[a.cada], a.hasta]);
+  const texto = '\ufeff' + [['Tipo', 'Fecha', 'Concepto', 'Categoría', 'Importe', 'Frecuencia', 'Último pago'], ...filas].map(f => f.map(celda).join(';')).join('\r\n');
+  const archivo = new File([texto], `mi-dinero-${hoy()}.csv`, { type: 'text/csv' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [archivo] })) {
+    try { await navigator.share({ files: [archivo] }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(archivo); a.download = archivo.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+// ---------- Botones ----------
+$('#antes').onclick = () => { mes = deNumMes(numMes(mes) - 1); pintar(); };
+$('#despues').onclick = () => { mes = deNumMes(numMes(mes) + 1); pintar(); };
+$('#nuevo').onclick = () => nueva(vista === 'fijos' ? 'fijo' : 'gasto');
+$('nav').addEventListener('click', e => {
+  if (e.target.dataset.vista) { vista = e.target.dataset.vista; pintar(); scrollTo(0, 0); }
+});
+$('#vista').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.editar) abrirFicha({ ...apuntes.find(a => a.id === b.dataset.editar) });
+  if (b.dataset.nuevo) nueva(b.dataset.nuevo);
+  if (b.dataset.quitar) {
+    const i = Number(b.dataset.quitar);
+    if (confirm(`¿Quitar «${ajustes.categorias[i].nombre}»? Los gastos que ya tiene se conservan.`))
+      guardarAjustes({ categorias: ajustes.categorias.filter((_, n) => n !== i) });
+  }
+  if (b.id === 'otraCategoria') {
+    const nombre = prompt('Nombre de la categoría')?.trim().slice(0, 40);
+    if (!nombre) return;
+    if (ajustes.categorias.some(c => c.nombre.toLowerCase() === nombre.toLowerCase())) return avisar('Esa categoría ya existe.');
+    guardarAjustes({ categorias: [...ajustes.categorias, { nombre, tope: null }] });
+  }
+  if (b.id === 'exportar') exportar();
+  if (b.id === 'salir') signOut(auth);
+});
+$('#vista').addEventListener('change', e => {
+  const { id, value, dataset } = e.target;
+  if (id === 'inicio' && value) guardarAjustes({ inicio: value });
+  if (id === 'saldoInicial' || dataset.tope) {
+    const c = value.trim() ? aCentimos(value) : null;
+    if (value.trim() && c === null) { avisar('Escribe un número, por ejemplo 150,00.'); return pintar(); }
+    if (id === 'saldoInicial') guardarAjustes({ saldoInicial: c || 0 });
+    else guardarAjustes({ categorias: ajustes.categorias.map((k, i) => i === Number(dataset.tope) ? { ...k, tope: c > 0 ? c : null } : k) });
+  }
+});
+
+// ---------- Entrar ----------
+$('#entrar').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#error').textContent = '';
+  try {
+    await signInWithEmailAndPassword(auth, $('#correo').value.trim(), $('#clave').value);
+    $('#clave').value = '';
+  } catch (err) {
+    $('#error').textContent = {
+      'auth/invalid-credential': 'El correo o la contraseña no son correctos.',
+      'auth/wrong-password': 'El correo o la contraseña no son correctos.',
+      'auth/user-not-found': 'El correo o la contraseña no son correctos.',
+      'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
+      'auth/network-request-failed': 'No hay conexión a internet.',
+      'auth/operation-not-allowed': 'Activa «Correo electrónico/contraseña» en Firebase > Authentication.'
+    }[err.code] || `No se ha podido entrar (${err.code || err.message}).`;
+  }
+});
+
+function alCambiarUsuario(u) {
+  parar.forEach(p => p()); parar = [];
+  usuario = u; cargado = hayAjustes = false; apuntes = []; ajustes = ajustesIniciales();
+  $('#entrar').hidden = !!u; $('#app').hidden = !u;
+  if (!u) return;
+  pintar();
+  parar.push(onSnapshot(refAjustes(), s => {
+    if (s.exists()) { ajustes = s.data(); hayAjustes = true; }
+    else if (!s.metadata.fromCache) { hayAjustes = true; guardarAjustes({}); }
+    pintar();
+  }, fallo));
+  parar.push(onSnapshot(refApuntes(), s => {
+    apuntes = s.docs.map(d => ({ ...d.data(), id: d.id }));
+    cargado = true;
+    pintar();
+  }, fallo));
+}
+
+if (firebaseConfig.apiKey === 'PEGA_AQUI') {
+  document.body.innerHTML = '<p class="vacio">Falta poner los datos de Firebase en el archivo config.js.</p>';
+} else {
+  const app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  bd = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  onAuthStateChanged(auth, alCambiarUsuario);
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
