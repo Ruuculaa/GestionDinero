@@ -132,11 +132,36 @@ button.fila:active { background: var(--fondo); }
 .fila small { display: block; color: var(--suave); font-size: .8rem; font-weight: 400; margin-top: 1px; }
 .fila b { font-weight: 700; }
 
+/* Iconos de las filas */
+.con-icono { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.burbuja {
+  flex: none; display: grid; place-items: center;
+  width: 40px; height: 40px; border-radius: 13px;
+  background: var(--fondo); font-size: 1.2rem; font-style: normal; line-height: 1;
+}
+.derecha { text-align: right; flex: none; }
+.derecha small { display: block; margin-top: 2px; font-weight: 600; }
+.pronto { color: var(--acento) !important; }
+.contador { color: var(--suave); font-size: .85rem; margin: 6px 6px 0; }
+
 .cat { display: block; }
 .cat > div:first-child { display: flex; justify-content: space-between; gap: 12px; }
 .medidor { height: 8px; border-radius: 99px; background: var(--linea); margin: 9px 0 4px; overflow: hidden; }
 .medidor i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--acento), var(--acento-2)); transition: width .4s ease; }
 .medidor i.pasado { background: linear-gradient(90deg, #fb7185, var(--mal)); }
+
+/* ---------- Buscador ---------- */
+.buscador { position: relative; margin-top: 12px; }
+.buscador::before {
+  content: "⌕"; position: absolute; left: 16px; top: 50%; transform: translateY(-52%);
+  font-size: 1.35rem; color: var(--suave); pointer-events: none;
+}
+.buscador input {
+  padding-left: 44px; min-height: 52px; border-radius: 18px;
+  background: var(--carta); border-color: transparent; box-shadow: var(--sombra);
+  -webkit-appearance: none; appearance: none;
+}
+.buscador input:focus { border-color: var(--acento); }
 
 /* ---------- Meta de ahorro ---------- */
 .ahorro { padding: 18px 18px 16px; }
@@ -222,6 +247,17 @@ input.importe {
 
 .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
+/* Gastos recientes para repetir */
+.recientes { display: flex; gap: 8px; overflow-x: auto; margin: 0 -20px; padding: 2px 20px 6px; scrollbar-width: none; }
+.recientes::-webkit-scrollbar { display: none; }
+.recientes button {
+  flex: none; white-space: nowrap; padding: 9px 14px; border-radius: 99px;
+  font-size: .85rem; font-weight: 600; color: var(--acento);
+  background: color-mix(in srgb, var(--acento) 10%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--acento) 25%, transparent);
+}
+.recientes button:active { transform: scale(.96); }
+
 /* ---------- Botones ---------- */
 .boton {
   display: block; width: 100%; min-height: 54px; margin-top: 18px;
@@ -241,6 +277,10 @@ input.importe {
 .ajuste input { text-align: right; min-height: 44px; border-radius: 13px; }
 .ajuste button { min-height: 44px; font-size: 1.3rem; color: var(--suave); border-radius: 12px; }
 .ajuste button:active { background: var(--fondo); }
+.ajuste .nombre { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ajuste .icono { flex: none; width: 40px; height: 40px; min-height: 40px; border-radius: 13px; background: var(--fondo); font-size: 1.2rem; color: inherit; }
+.ajuste .renombrar { min-width: 0; padding: 0; text-align: left; font-size: 1rem; font-weight: 500; color: var(--tinta); overflow-wrap: anywhere; }
+.ajuste .lapiz { color: var(--suave); font-size: .85rem; }
 
 /* ---------- Pantalla de entrar ---------- */
 #entrar { max-width: 400px; margin: 0 auto; padding: 22vh 26px 40px; text-align: center; }
