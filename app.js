@@ -34,13 +34,19 @@ let mes = hoy().slice(0, 7), vista = 'resumen', apuntes = [], ajustes = ajustesI
 let auth, bd, usuario, parar = [];
 
 // ---------- Cálculos ----------
+// Tu mes empieza el día que elijas (por ejemplo, el 25). El mes de diciembre va del 25 de noviembre al 24 de diciembre.
+const diaInicio = () => Math.min(28, Math.max(1, Number(ajustes.diaInicio) || 1));
+const periodoDe = f => deNumMes(numMes(f.slice(0, 7)) + (diaInicio() > 1 && Number(f.slice(8, 10)) >= diaInicio() ? 1 : 0));
+const inicioPeriodo = m => `${deNumMes(numMes(m) - (diaInicio() > 1 ? 1 : 0))}-${dos(diaInicio())}`;
+const diaCorto = f => new Date(`${f}T12:00`).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+const rango = m => `Del ${diaCorto(inicioPeriodo(m))} al ${diaCorto(`${m}-${dos(diaInicio() - 1)}`)}`;
 function tocaFijo(f, m) {
-  const d = numMes(m) - numMes(f.desde);
-  return d >= 0 && d % f.cada === 0 && (!f.hasta || m <= f.hasta.slice(0, 7));
+  const d = numMes(m) - numMes(periodoDe(f.desde));
+  return d >= 0 && d % f.cada === 0 && (!f.hasta || m <= periodoDe(f.hasta));
 }
 function cuentas(m) {
   const suma = l => l.reduce((t, a) => t + a.importe, 0);
-  const delMes = apuntes.filter(a => a.tipo !== 'fijo' && a.fecha.startsWith(m));
+  const delMes = apuntes.filter(a => a.tipo !== 'fijo' && periodoDe(a.fecha) === m);
   const gastos = delMes.filter(a => a.tipo === 'gasto');
   const cobrado = suma(delMes.filter(a => a.tipo === 'ingreso'));
   const fijos = suma(apuntes.filter(a => a.tipo === 'fijo' && tocaFijo(a, m)));
@@ -113,6 +119,9 @@ function verAjustes() {
   return `
   <h2>Punto de partida</h2>
   <div class="carta relleno">
+    <label for="diaInicio">Día en que empieza tu mes</label>
+    <select id="diaInicio">${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${i + 1 === diaInicio() ? 'selected' : ''}>${i === 0 ? 'Día 1 (mes normal)' : `Día ${i + 1}`}</option>`).join('')}</select>
+    <p class="suave">${diaInicio() > 1 ? `Ahora, el mes de ${nombreMes(mes).split(' ')[0]} va ${rango(mes).toLowerCase()}.` : 'Si cobras siempre el mismo día, pon ese día.'}</p>
     <label for="inicio">Primer mes que controlas</label><input id="inicio" type="month" value="${ajustes.inicio}">
     <label for="saldoInicial">Dinero que tenías al empezar ese mes</label><input id="saldoInicial" inputmode="text" value="${aTexto(ajustes.saldoInicial)}">
   </div>
@@ -129,7 +138,9 @@ function verAjustes() {
 
 function pintar() {
   if (!usuario) return;
-  $('#nombreMes').textContent = nombreMes(mes);
+  const titulo = nombreMes(mes);
+  $('#nombreMes').innerHTML = `<span style="display:block;text-align:center">${titulo[0].toUpperCase() + titulo.slice(1)}</span>`
+    + (diaInicio() > 1 ? `<small style="display:block;text-align:center;font-weight:400;font-size:.8125rem;opacity:.75">${rango(mes)}</small>` : '');
   $('#vista').innerHTML = cargado
     ? { resumen: verResumen, apuntes: verApuntes, fijos: verFijos, ajustes: verAjustes }[vista]()
     : '<p class="vacio">Cargando…</p>';
@@ -178,7 +189,7 @@ function abrirFicha(a) {
   if (!a.id) $('#fImporte').focus();
 }
 function nueva(tipo) {
-  const f = mes === hoy().slice(0, 7) ? hoy() : `${mes}-01`;
+  const f = periodoDe(hoy()) === mes ? hoy() : inicioPeriodo(mes);
   abrirFicha({ tipo, concepto: '', fecha: f, desde: f, cada: 1 });
 }
 
@@ -213,7 +224,7 @@ $('#ficha').addEventListener('submit', e => {
     }
   }
   setDoc(ficha.id ? doc(refApuntes(), ficha.id) : doc(refApuntes()), dato).catch(fallo);
-  if (dato.fecha) mes = dato.fecha.slice(0, 7);
+  if (dato.fecha) mes = periodoDe(dato.fecha);
   $('#hoja').close();
   pintar();
   avisar('Guardado');
@@ -264,6 +275,12 @@ $('#vista').addEventListener('click', e => {
 $('#vista').addEventListener('change', e => {
   const { id, value, dataset } = e.target;
   if (id === 'inicio' && value) guardarAjustes({ inicio: value });
+  if (id === 'diaInicio') {
+    ajustes.diaInicio = Number(value);
+    mes = periodoDe(hoy());
+    guardarAjustes({});
+    pintar();
+  }
   if (id === 'saldoInicial' || dataset.tope) {
     const c = value.trim() ? aCentimos(value) : null;
     if (value.trim() && c === null) { avisar('Escribe un número, por ejemplo 150,00.'); return pintar(); }
@@ -301,7 +318,11 @@ function alCambiarUsuario(u) {
   if (!u) return;
   pintar();
   parar.push(onSnapshot(refAjustes(), s => {
-    if (s.exists()) { ajustes = s.data(); hayAjustes = true; }
+    if (s.exists()) {
+      ajustes = s.data();
+      if (!hayAjustes) mes = periodoDe(hoy());
+      hayAjustes = true;
+    }
     else if (!s.metadata.fromCache) { hayAjustes = true; guardarAjustes({}); }
     pintar();
   }, fallo));
